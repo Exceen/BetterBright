@@ -240,24 +240,31 @@ static void DbgEvent(const char *ev, int level)
 	log_event(ev, level, saved_level, osd_draw_path_name());
 }
 
+/* Kernel-only pad bits (masked out of a user-mode read). Seeing any of them - the
+ * memory-stick bit is normally always set - proves the pad read is unmasked, so a
+ * missing Display bit really means "not pressed". */
+#define PAD_KERNEL_BITS (PSP_CTRL_HOME | PSP_CTRL_NOTE | PSP_CTRL_SCREEN | PSP_CTRL_VOLUP | \
+                         PSP_CTRL_VOLDOWN | PSP_CTRL_WLAN_UP | PSP_CTRL_REMOTE | \
+                         PSP_CTRL_DISC | PSP_CTRL_MS)
+static volatile int g_pad_kernel = 0;             /* 1 = pad has reported a kernel-only bit */
+
 /* Was the Display button down in the last ~0.5s? 1 = yes, 0 = no, -1 = can't tell
- * (pad unreadable, or the pad has never reported the button on this setup - the
- * caller then falls back to guessing from the level's direction). Peek returns the
- * newest samples, one per vblank; kernel-only buttons need k1 cleared. */
+ * (pad unreadable, or the pad has never reported a kernel-only bit on this setup -
+ * the caller then falls back to guessing from the level's direction). Peek returns
+ * the newest samples, one per vblank; kernel-only buttons need k1 cleared. */
 #define SCREEN_SAMPLES 32
-static volatile int g_screen_seen = 0;            /* 1 = pad has reported PSP_CTRL_SCREEN */
 static int DisplayButtonRecent(void)
 {
 	static SceCtrlData pads[SCREEN_SAMPLES];
-	int got, i, hit = 0;
+	int got, i;
+	unsigned int bits = 0;
 	u32 k1 = pspSdkSetK1(0);
 	got = sceCtrlPeekBufferPositive(pads, SCREEN_SAMPLES);
 	pspSdkSetK1(k1);
 	if(got <= 0) return -1;
-	for(i = 0; i < got; i++)
-		if(pads[i].Buttons & PSP_CTRL_SCREEN) { hit = 1; break; }
-	if(hit) g_screen_seen = 1;
-	return g_screen_seen ? hit : -1;
+	for(i = 0; i < got; i++) bits |= pads[i].Buttons;
+	if(bits & PAD_KERNEL_BITS) g_pad_kernel = 1;
+	return g_pad_kernel ? ((bits & PSP_CTRL_SCREEN) ? 1 : 0) : -1;
 }
 
 void sceDisplaySetBrightnessPatched(int level, int unk1)
@@ -281,7 +288,7 @@ void sceDisplaySetBrightnessPatched(int level, int unk1)
 	 * idle/wake. */
 	if(prev >= 0 && level == prev)                      press = 0;
 	else if(btn >= 0 && level >= g_native_bot && level <= g_native_top) press = btn;
-	else if(prev < 0)                                   press = 1;
+	else if(prev < 0)                                   press = (btn != 0);   /* first event: a press only if not ruled out */
 	else if(prev == g_native_top && level == g_native_bot) press = ((now - g_last_press_us) < WRAP_RECENT_US);
 	else                                                press = (level > prev);
 
@@ -406,6 +413,11 @@ int WorkerThread(SceSize args, void *argp)
 			u32 k1 = pspSdkSetK1(0);
 			have_pad = (sceCtrlPeekBufferPositive(&pad, 1) > 0);
 			pspSdkSetK1(k1);
+		}
+		if(have_pad && (pad.Buttons & PAD_KERNEL_BITS) && !g_pad_kernel)
+		{
+			g_pad_kernel = 1;                     /* pad read is unmasked: trust it from now on */
+			log_kx("pad.kernel_bits", pad.Buttons & PAD_KERNEL_BITS);
 		}
 
 		/* (0) resume-from-sleep: a multi-second loop gap = was suspended; re-assert. */
