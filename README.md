@@ -95,7 +95,8 @@ Both schemes stop at the dimmest/brightest end of your list (no wrap-around). In
 mode `2`, holding the D-pad auto-repeats/ramps through the levels. 
 
 **`dim_level`** - how dim the screen goes when the PSP idles. `AUTO` (default)
-uses the second-lowest value in your list; or set a specific `0`-`100`. Only has
+uses the lowest value in your list above `0` (the list order does not matter); or
+set a specific `0`-`100`. An invalid value is treated as `AUTO`. Only has
 an effect when `keep_display_on=0`.
 
 **`keep_display_on`** - keep the screen always on. `1` = on, `0` = off (default).

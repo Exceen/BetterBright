@@ -17,7 +17,7 @@ static int str_to_int(const char *s)
 	return neg ? -v : v;
 }
 
-/* dim_level: "AUTO" -> -1, a 0-100 number as-is, anything else -> 28. */
+/* dim_level: "AUTO" -> -1, a 0-100 number as-is, anything else -> -1 (AUTO). */
 static int parse_dim_level(const char *v)
 {
 	if((v[0]=='A'||v[0]=='a') && (v[1]=='U'||v[1]=='u') &&
@@ -28,7 +28,7 @@ static int parse_dim_level(const char *v)
 		int val = str_to_int(v);
 		if(val >= 0 && val <= 100) return val;
 	}
-	return 28;
+	return -1;
 }
 
 /* Valid brightness = a digit string 0-100; anything else is rejected (dropped). */
@@ -240,6 +240,7 @@ int SaveBrightness(const char *file, int level, int index)
 	BrightSave s;
 	SceUID fd;
 	u32 k1;
+	int w;
 
 	s.magic = BRIGHT_MAGIC;
 	s.level = level;
@@ -251,10 +252,10 @@ int SaveBrightness(const char *file, int level, int index)
 	k1 = pspSdkSetK1(0);
 	fd = sceIoOpen(file, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 	if(fd < 0) { pspSdkSetK1(k1); return -1; }
-	sceIoWrite(fd, &s, sizeof(s));
+	w = sceIoWrite(fd, &s, sizeof(s));
 	sceIoClose(fd);
 	pspSdkSetK1(k1);
-	return 0;
+	return (w == (int)sizeof(s)) ? 0 : -1;   /* short/failed write = not saved */
 }
 
 /* Read the .dat: 0 + fills level/index (and version, "" for a pre-v0.92 file) on

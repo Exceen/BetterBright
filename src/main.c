@@ -45,7 +45,7 @@ STMOD_HANDLER previous = NULL;
 char data_path[256];         /* full path to BetterBright.dat (next to the plugin)   */
 int  saved_level    = -1;    /* last applied brightness 0-100; -1 = none saved  */
 int  g_combo_mode    = 0;    /* from ini: 0=off, 1=L/R+Display, 2=L+R+Up/Down   */
-int  g_dim_level     = -1;   /* from ini: -1=AUTO (2nd-lowest), else 0-100      */
+int  g_dim_level     = -1;   /* from ini: -1=AUTO (lowest non-zero), else 0-100 */
 int  g_keep_display_on = 0;  /* from ini: 1 = never dim AND never auto-off      */
 int  g_disable_sleep = 0;    /* from ini: 1 = prevent the auto-sleep timer      */
 int  g_osd_enable    = 1;    /* from ini: 1 = show "Display Brightness: NN"     */
@@ -191,18 +191,25 @@ static void ApplySaved(void)
 	}
 }
 
-/* Drop to the dim level (AUTO = 2nd-lowest) without touching saved_level; never
- * brightens. */
+/* Drop to the dim level (AUTO = lowest non-zero list value, whatever the list order)
+ * without touching saved_level; never brightens. */
 static void ApplyDim(void)
 {
 	int dim;
 	if(saved_level < 0) return;
 	if(g_dim_level >= 0)
 		dim = g_dim_level;                                  /* explicit 0-100 */
-	else if(bright_count > 0)
-		dim = bright_buf[(bright_count > 1) ? 1 : 0].level; /* AUTO: 2nd-lowest */
 	else
-		return;
+	{
+		int i;                                              /* AUTO: 0 = backlight off, skip it */
+		dim = -1;
+		for(i = 0; i < bright_count; i++)
+		{
+			int v = bright_buf[i].level;
+			if(v > 0 && (dim < 0 || v < dim)) dim = v;
+		}
+		if(dim < 0) return;
+	}
 	if(dim < saved_level) { sceDisplaySetBrightness(dim, 0); log_kv("dim.level", dim); }
 }
 
@@ -233,25 +240,58 @@ static void DbgEvent(const char *ev, int level)
 	log_event(ev, level, saved_level, osd_draw_path_name());
 }
 
+/* Was the Display button down in the last ~0.5s? 1 = yes, 0 = no, -1 = can't tell
+ * (pad unreadable, or the pad has never reported the button on this setup - the
+ * caller then falls back to guessing from the level's direction). Peek returns the
+ * newest samples, one per vblank; kernel-only buttons need k1 cleared. */
+#define SCREEN_SAMPLES 32
+static volatile int g_screen_seen = 0;            /* 1 = pad has reported PSP_CTRL_SCREEN */
+static int DisplayButtonRecent(void)
+{
+	static SceCtrlData pads[SCREEN_SAMPLES];
+	int got, i, hit = 0;
+	u32 k1 = pspSdkSetK1(0);
+	got = sceCtrlPeekBufferPositive(pads, SCREEN_SAMPLES);
+	pspSdkSetK1(k1);
+	if(got <= 0) return -1;
+	for(i = 0; i < got; i++)
+		if(pads[i].Buttons & PSP_CTRL_SCREEN) { hit = 1; break; }
+	if(hit) g_screen_seen = 1;
+	return g_screen_seen ? hit : -1;
+}
+
 void sceDisplaySetBrightnessPatched(int level, int unk1)
 {
 	unsigned int now = sceKernelGetSystemTimeLow();
 	int prev = g_last_native;
-	int press, did_combo = 0;
+	int press, bump, btn, did_combo = 0;
 	(void)unk1;
 	g_last_native   = level;
 
-	if(g_impose_guard) return;   /* our own impose write - ignore (inert unless sync on) */
+	if(g_impose_guard) { log_kv("hook.guarded", level); return; }   /* our own impose write - ignore (inert unless sync on) */
 
-	/* Up (or recent top->bottom wrap) = press; down/repeat = firmware idle/wake. */
-	if(prev < 0)                                         press = 1;
-	else if(level == prev)                              press = 0;
+	btn = DisplayButtonRecent();
+	log_kv("hook.level", level);
+	log_kv("hook.prev",  prev);
+	log_kv("hook.btn",   btn);
+
+	/* Press = the firmware moved to one of its own steps while the Display button was
+	 * down (any direction, so the top->bottom wrap needs no timing guess). Without a
+	 * button reading: up (or recent top->bottom wrap) = press; down/repeat = firmware
+	 * idle/wake. */
+	if(prev >= 0 && level == prev)                      press = 0;
+	else if(btn >= 0 && level >= g_native_bot && level <= g_native_top) press = btn;
+	else if(prev < 0)                                   press = 1;
 	else if(prev == g_native_top && level == g_native_bot) press = ((now - g_last_press_us) < WRAP_RECENT_US);
 	else                                                press = (level > prev);
 
+	/* The level rose but the Display button was not pressed: the firmware's own wake
+	 * bump. Restore below, never cycle. */
+	bump = (!press && btn == 0 && prev >= 0 && level > prev);
+
 	if(press) g_last_press_us = now;
 
-	if(!press)
+	if(!press && !bump)
 	{
 		/* Firmware idle: dim once (unless held on, or just woke). */
 		if(!g_keep_display_on && !g_dimmed && (now - g_last_wake_us) > REDIM_GUARD_US)
@@ -276,7 +316,7 @@ void sceDisplaySetBrightnessPatched(int level, int unk1)
 
 	/* Just woke (worker may have cleared g_dimmed first): the firmware's own wake bump
 	 * arrives here as a "press". Restore, don't cycle - else at max we'd wrap to lowest. */
-	if((now - g_last_wake_us) < WAKE_GUARD_US)
+	if(bump || (now - g_last_wake_us) < WAKE_GUARD_US)
 	{
 		ApplySaved();
 		DbgEvent("wake2", level);
@@ -380,6 +420,24 @@ int WorkerThread(SceSize args, void *argp)
 			last_loop_us = now_us;
 		}
 
+		/* (0a) debug_enable=2 only: log Display-button edges and any change of the real
+		 * backlight, the firmware's step and the charger state (after the load window). */
+		if(g_debug_enable >= 2 && g_load_ticks == 0)
+		{
+			static int d_scr = -1, d_bl = -2, d_imp = -2, d_ac = -2;
+			int scr = (have_pad && (pad.Buttons & PSP_CTRL_SCREEN)) ? 1 : 0;
+			int bl = -1, unk = 0, imp, ac;
+			u32 k1 = pspSdkSetK1(0);
+			sceDisplayGetBrightness(&bl, &unk);
+			imp = sceImposeGetParam(PSP_IMPOSE_BACKLIGHT_BRIGHTNESS);
+			ac  = scePowerIsPowerOnline();
+			pspSdkSetK1(k1);
+			if(scr != d_scr) { log_kv("dbg.display_btn", scr); d_scr = scr; }
+			if(bl  != d_bl)  { log_kv("dbg.backlight",   bl);  d_bl  = bl;  }
+			if(imp != d_imp) { log_kv("dbg.fw_step",     imp); d_imp = imp; }
+			if(ac  != d_ac)  { log_kv("dbg.charger",     ac);  d_ac  = ac;  }
+		}
+
 		/* (0b) wake from our dim via any button (Display wakes via the patch). */
 		if(g_dimmed && have_pad && (pad.Buttons & ANY_BTN))
 		{
@@ -428,8 +486,11 @@ int WorkerThread(SceSize args, void *argp)
 				if(saved_level != g_disk_level || cur != g_disk_index)
 				{
 					int r = SaveBrightness(data_path, saved_level, cur);
-					g_disk_level = saved_level;
-					g_disk_index = cur;
+					if(r == 0)                       /* failed write: disk is unchanged */
+					{
+						g_disk_level = saved_level;
+						g_disk_index = cur;
+					}
 					log_msg("dat.write (brightness change)");
 					log_kv("dat.write.level",  saved_level);
 					log_kv("dat.write.index",  cur);
@@ -664,9 +725,12 @@ int module_start(SceSize args, void *argp)
 			int r = SaveBrightness(data_path, saved_level, cur);
 			log_msg("firstrun: .dat created");
 			log_kv("dat.write.result", r);
+			if(r == 0)                           /* failed write: nothing is on disk */
+			{
+				g_disk_level = saved_level;
+				g_disk_index = cur;
+			}
 		}
-		g_disk_level = saved_level;
-		g_disk_index = cur;
 		log_kv("firstrun.saved_level", saved_level);
 		log_kv("firstrun.saved_index", saved_index);
 	}
@@ -693,9 +757,9 @@ int module_start(SceSize args, void *argp)
 	else
 		log_msg("osd: disabled");
 
-	/* Credit, shown once for ~4s: on first run, or after a version upgrade. */
+	/* Version, shown once for ~4s: on first run, or after a version upgrade. */
 	if((g_first_run || version_changed) && g_osd_enable)
-		osd_message("BetterBright " BB_VERSION " by hobbo91");
+		osd_message("BetterBright " BB_VERSION);
 
 	log_msg("module_start: done, worker starting");
 	ApplySaved();    /* immediate attempt (in case we run after the firmware) */
