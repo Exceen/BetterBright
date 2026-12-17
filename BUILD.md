@@ -1,4 +1,4 @@
-# Building BetterBright (v0.4) on macOS
+# Building BetterBright on macOS
 
 Based on the older *bright3* plugin by hiroi01 (a mod of *bright* by plum); see the README for credits.
 
@@ -61,6 +61,33 @@ make ARKROOT=~/ARK-4
 the top of the Makefile.)
 
 You should get **BetterBright.prx** in that folder.
+
+The Makefile does not track header files. After changing a `.h` file (for example
+the version in `version.h`), delete the old objects first:
+
+```sh
+rm -f *.o BetterBright.elf BetterBright.prx
+```
+
+### Alternative: build with Docker
+
+If you do not want to install PSPDEV, the `pspdev/pspdev` image has the whole
+toolchain. With ARK-4 cloned as in step 1, build the stub library once:
+
+```sh
+docker run --rm --platform linux/amd64 -e ARKROOT=/ark -v ~/ARK-4:/ark \
+  pspdev/pspdev:latest sh -c 'cd /ark/libs/SystemCtrlForKernel && make'
+```
+
+then the plugin:
+
+```sh
+docker run --rm --platform linux/amd64 -e ARKROOT=/ark -v ~/ARK-4:/ark \
+  -v /path/to/BetterBright:/bb pspdev/pspdev:latest sh -c 'cd /bb/src && make ARKROOT=/ark'
+```
+
+The stub library needs `ARKROOT` set as an environment variable (`-e ARKROOT=/ark`),
+otherwise its Makefile cannot find ARK-4's common make files.
 
 ---
 

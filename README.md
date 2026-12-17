@@ -4,6 +4,8 @@
 
 _Loosely based on the older [bright3](https://hiroi01.com/?p=prx#bright3) by [@hiroi01](https://github.com/hiroi01) (itself a mod of *bright* by plum) — which is where the original idea came from._
 
+**This is a custom build (`0.93-c2`) of [hobbo91's BetterBright](https://github.com/hobbo91/BetterBright) 0.93.** See [What is different in this build](#what-is-different-in-this-build).
+
 [Download BetterBright.prx (latest release)](https://github.com/Exceen/BetterBright/releases/latest)
 ---
 
@@ -37,6 +39,24 @@ _Loosely based on the older [bright3](https://hiroi01.com/?p=prx#bright3) by [@h
   </tr>
 </table>
 
+## What is different in this build
+
+Compared to the original 0.93:
+
+* A Display press is detected by reading the button itself instead of guessing from the direction of the
+  firmware level. A press after a pause on a level above 72 is no longer mistaken for idle dimming.
+* A level rise without the Display button is treated as the firmware waking the screen: the level is
+  restored, not stepped.
+* The first brightness event after a start is no longer taken for a press. This fixes the screen stepping
+  one level up (for example 44 to 60) when an app is left idle.
+* `dim_level=AUTO` uses the lowest list value above `0`, whatever the order of the list.
+* An invalid `dim_level` falls back to `AUTO` instead of 28.
+* A failed write of `BetterBright.dat` is reported as a failure.
+* The startup message shows only the name and version.
+* `debug_enable=2` logs more detail (see below).
+
+The version shown by the plugin ends in `-cN` (for example `0.93-c2`) to tell it apart from the original.
+
 ## How to use
 
 * Press the PSP's **Display (brightness) button** as normal to cycle through the brightness
@@ -54,7 +74,8 @@ a game, rebooting, or (usually) waking from sleep.
 ## Install (ARK-4 / FasterARK)
 
 Put `BetterBright.prx` and `BetterBright.ini` together in your plugins folder and
-enable BetterBright in the ARK Custom Launcher.
+enable BetterBright in the ARK Custom Launcher. Both files are attached to each
+[release](https://github.com/Exceen/BetterBright/releases/latest).
 
 https://github.com/PSP-Archive/ARK-4/wiki/Plugins
 
@@ -154,13 +175,18 @@ range for your model; `1` cycles only the four stock backlight steps - the origi
 **`debug_enable`** - diagnostics, for troubleshooting. `0` = off (default). `1` = an
 on-screen debug line on every brightness event (press/combo/dim/wake/idle) showing
 the `sceDisplayGetBrightness level`, user level, the event, and how the OSD is being drawn. `2` =
-everything in `1` plus a verbose `BetterBright.log` next to the plugin.
+everything in `1` plus a verbose `BetterBright.log` next to the plugin. In this build the log
+also shows, for every brightness event, the level the firmware asked for, the previous level and
+whether the Display button was held (`hook.level`, `hook.prev`, `hook.btn`; `-1` = button state
+unknown), and at start-up the Display button state, the real backlight, the firmware step and
+whether the charger is connected (`dbg.display_btn`, `dbg.backlight`, `dbg.fw_step`, `dbg.charger`).
+The log is started fresh every time the plugin loads.
 
 ## Files
 
 - `BetterBright.prx` - the plugin
 - `BetterBright.ini` - your settings (keep it next to the .prx).
-- `BetterBright.log` - only when you set `enable_debug=2`
+- `BetterBright.log` - only when you set `debug_enable=2`
 - `BetterBright.dat` - small file the plugin generates to remember the brightness level
 
 
@@ -185,13 +211,17 @@ so much of a concern as was 10+ years ago. But still, it is a thing, especially 
   exceptions, e.g. LEGO Batman (in-game). 
 - Setting a backlight higher than the firmware max (e.g. 99) will restore to the
   fw max (e.g. 84) when waking from sleep.
+- **Hold+ (`hold.prx`)** has its own "5th brightness level": while the backlight is between 79 and 89
+  it takes over the Display press and sets brightness 99, so BetterBright never sees that press
+  (no message, one extra press per cycle). If you use both plugins, avoid list values from 79 to 89.
 - If something external changes the backlight in a way the plugin doesn't catch,
   just press the Display button (or your combo) to re-apply your level.
 
 ## Testing
 
- - All testing has been done using a PSP-3000 and PSP-2003 with OEM display running FasterARK.
- - Set `debug_mode=2` and attach `BetterBright.log` if you wish top open an issue.
+ - The original 0.93 was tested using a PSP-3000 and PSP-2003 with OEM display running FasterARK.
+ - This custom build was tested on a PSP-3000 with an aftermarket IPS panel.
+ - Set `debug_enable=2` and attach `BetterBright.log` if you wish to open an issue.
  - Feedback appreciated for other models, displays and CFW.
 
 
@@ -240,5 +270,6 @@ carry to other CFW as long as it's not mega old.
 ## Credits
 
 - **hobbo91** - BetterBright.
+- **Exceen** - this custom build (`0.93-c1` and later).
 - **hiroi01** - bright3 (the plugin this is loosely based on).
 - **plum** - the original bright.
